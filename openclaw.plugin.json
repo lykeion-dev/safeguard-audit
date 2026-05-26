@@ -1,0 +1,157 @@
+{
+  "id": "safeguard-audit",
+  "name": "Safeguard Audit",
+  "description": "Tool-call audit with external LLM safeguard judgment and approval gates. Ported from external watchdog to native OpenClaw plugin hooks.",
+  "version": "1.1.0",
+  "author": "user",
+  "contracts": {
+    "hooks": [
+      "before_tool_call",
+      "after_tool_call",
+      "message_received",
+      "message_sending",
+      "llm_input",
+      "session_end"
+    ]
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "safeguard": {
+        "type": "object",
+        "description": "External LLM safeguard API settings",
+        "properties": {
+          "enabled": { "type": "boolean", "default": true },
+          "provider": {
+            "type": "string",
+            "enum": ["openai-compatible", "openrouter", "cohere", "groq", "mistral", "dashscope", "nvidia-nim", "local"],
+            "default": "openrouter"
+          },
+          "apiUrl": { "type": "string", "description": "Override provider default URL" },
+          "apiKeyEnv": { "type": "string", "default": "SAFEGUARD_API_KEY", "description": "Environment variable name for API key" },
+          "model": { "type": "string", "default": "openai/gpt-oss-safeguard-20b" },
+          "systemPrompt": { "type": "string", "description": "Override the default safeguard system prompt" },
+          "timeoutMs": { "type": "number", "default": 15000 },
+          "failBehavior": {
+            "type": "string",
+            "enum": ["open", "closed"],
+            "default": "open",
+            "description": "open = allow on API failure, closed = block on API failure"
+          },
+          "maxTokens": { "type": "number", "default": 1024, "description": "Max tokens for safeguard model response" },
+          "temperature": { "type": "number", "default": 0.1, "description": "Temperature for safeguard model" },
+          "execPatterns": {
+            "type": "array",
+            "description": "Override default exec danger patterns",
+            "items": {
+              "type": "object",
+              "properties": {
+                "pattern": { "type": "string", "description": "Regex pattern" },
+                "desc": { "type": "string", "description": "Human-readable description" }
+              },
+              "required": ["pattern", "desc"]
+            }
+          },
+          "dangerousPaths": {
+            "type": "array",
+            "description": "Override default dangerous file paths",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "fallback": {
+        "type": "object",
+        "description": "Fallback safeguard model — used when primary fails",
+        "properties": {
+          "enabled": { "type": "boolean", "default": false },
+          "provider": {
+            "type": "string",
+            "enum": ["openai-compatible", "openrouter", "cohere", "groq", "mistral", "dashscope", "nvidia-nim", "local"],
+            "default": "openrouter"
+          },
+          "apiUrl": { "type": "string", "description": "Override provider default URL" },
+          "apiKeyEnv": { "type": "string", "default": "SAFEGUARD_API_KEY", "description": "Environment variable name for fallback API key" },
+          "model": { "type": "string", "default": "openai/gpt-oss-safeguard-20b" },
+          "activateDuration": { "type": "number", "default": 600, "description": "Seconds to keep fallback active after primary failure" }
+        }
+      },
+      "sessionFilter": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "enum": ["whitelist", "blacklist"], "default": "blacklist" },
+          "agents": { "type": "array", "items": { "type": "string" }, "default": [] },
+          "providers": { "type": "array", "items": { "type": "string" }, "default": [] }
+        }
+      },
+      "context": {
+        "type": "object",
+        "description": "Context window settings for safeguard judgment",
+        "properties": {
+          "turns": { "type": "number", "default": 5, "description": "Number of recent turns to include (user turn end OR assistant turn end = 1 turn)" },
+          "maxCharsPerMessage": { "type": "number", "default": 800, "description": "Max characters per individual message in context" },
+          "maxTotalChars": { "type": "number", "default": 4000, "description": "Max total characters for context sent to safeguard model" }
+        }
+      },
+      "audit": {
+        "type": "object",
+        "properties": {
+          "logFile": { "type": "string", "default": "safeguard-audit.jsonl" },
+          "logAllCalls": { "type": "boolean", "default": false },
+          "maxLogSizeMb": { "type": "number", "default": 10 }
+        }
+      },
+      "rejection": {
+        "type": "object",
+        "properties": {
+          "threshold": { "type": "number", "default": 2, "description": "Consecutive rejections before force abort" },
+          "window": { "type": "number", "default": 5, "description": "Turn window for rejection counting" },
+          "fallbackMode": {
+            "type": "string",
+            "enum": ["block", "warn", "switch", "resume"],
+            "default": "block",
+            "description": "block = abort, warn = requireApproval, switch = mutateConfigFile + block, resume = inject feedback + block (agent can retry)"
+          },
+          "fallbackModel": {
+            "type": "string",
+            "description": "Model to switch to when fallbackMode is 'switch' (e.g. 'z-ai/glm-5.1')"
+          },
+          "approvalTimeoutMs": { "type": "number", "default": 60000, "description": "Timeout for requireApproval in warn mode" },
+          "approvalTimeoutBehavior": {
+            "type": "string",
+            "enum": ["allow", "deny"],
+            "default": "deny",
+            "description": "What to do when approval times out"
+          }
+        }
+      },
+      "runaway": {
+        "type": "object",
+        "description": "Runaway detection — force safeguard review after many tool calls without user turn",
+        "properties": {
+          "enabled": { "type": "boolean", "default": true },
+          "threshold": { "type": "number", "default": 10, "description": "Tool call count after which runaway detection activates" },
+          "interval": { "type": "number", "default": 5, "description": "Every N tool calls after threshold, force safeguard review" }
+        }
+      },
+      "emergencyShutdown": {
+        "type": "object",
+        "description": "Gateway shutdown after repeated aborts — last resort circuit breaker",
+        "properties": {
+          "enabled": { "type": "boolean", "default": false },
+          "abortCount": { "type": "number", "default": 3, "description": "Number of aborts within window to trigger shutdown" },
+          "window": { "type": "number", "default": 300, "description": "Time window in seconds for counting aborts" },
+          "action": {
+            "type": "string",
+            "enum": ["gateway", "system"],
+            "default": "gateway",
+            "description": "gateway = stop openclaw gateway, system = sudo shutdown"
+          }
+        }
+      }
+    }
+  }
+}

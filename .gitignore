@@ -1,0 +1,22 @@
+# Log files (contain conversation history and session data)
+*.jsonl
+*.jsonl.bak*
+
+# Backup files
+*.bak.*
+*.bak
+
+# Node modules
+node_modules/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+
+# Environment files
+.env
+.env.*
